@@ -6,7 +6,13 @@ const url  = require('url');
 const PORT      = process.env.PORT || 3000;
 const DB_PATH   = path.join(__dirname, 'data', 'db.json');
 const PUB_DIR   = path.join(__dirname, 'public');
-const ADMIN_PASS = process.env.ADMIN_PASS || 'admin123';
+const crypto = require('crypto');
+// La contraseña nunca va escrita en el código. Si falta ADMIN_PASS se genera una temporal.
+const ADMIN_PASS = process.env.ADMIN_PASS || crypto.randomBytes(9).toString('base64url');
+if(!process.env.ADMIN_PASS) console.log('Contraseña temporal de admin:', ADMIN_PASS);
+const sessions = new Map(); // token -> vencimiento
+const SESSION_MS = 8*60*60*1000;
+const clean = v => String(v||'').replace(/[<>"'`&]/g,'').slice(0,80);
 
 const MIME = {
   '.html':'text/html; charset=utf-8', '.js':'application/javascript',
@@ -58,7 +64,7 @@ const server = http.createServer(async (req, res) => {
     // ── PUBLIC ──
     if(pathname==='/api/catalog' && req.method==='GET') {
       const db = readDB();
-      const products = db.products.map(p => ({ ...p, avail: avail(p) }));
+      const products = db.products.map(({ cost, ...p }) => ({ ...p, avail: avail(p) }));
       json(res, { config:db.config, categories:db.categories, combos:db.combos, comboPairs:db.comboPairs, products });
       return;
     }
@@ -67,14 +73,24 @@ const server = http.createServer(async (req, res) => {
     if(pathname==='/api/order' && req.method==='POST') {
       const body = await readBody(req);
       const db   = readDB();
-      const items = body.items || [];
+      if(!Array.isArray(body.items) || !body.items.length || body.items.length > 20){ json(res,{ok:false,msg:'Pedido inválido'},400); return; }
+      const qtys = new Map();
+      for(const item of body.items) {
+        if(!item || !Number.isInteger(item.qty) || item.qty < 1 || item.qty > 100){ json(res,{ok:false,msg:'Cantidad inválida'},400); return; }
+        qtys.set(item.id, (qtys.get(item.id)||0) + item.qty);
+      }
+      const items = [...qtys].map(([id,qty]) => ({ id, qty }));
       // Validar stock
       for(const item of items) {
         const p = db.products.find(x=>x.id===item.id);
-        if(!p){ json(res,{ok:false,msg:`Producto no encontrado: ${item.id}`},400); return; }
-        const av = p.stock - p.reserved;
-        if(av < item.qty){ json(res,{ok:false,msg:`Sin stock: ${p.name} ${p.variant}`},400); return; }
+        if(!p){ json(res,{ok:false,msg:'Producto no encontrado'},400); return; }
+        if(p.stock - p.reserved < item.qty){ json(res,{ok:false,msg:`Sin stock: ${p.name} ${p.variant}`},400); return; }
       }
+      // El total lo calcula el servidor; se ignora el que envíe el cliente
+      const found = items.map(i => db.products.find(x=>x.id===i.id));
+      const isCombo = found.some(a => found.some(b => ((db.comboPairs||{})[a.family]||[]).includes(b.family)));
+      const discount = isCombo ? (db.combos?.[0]?.discount || 0) : 0;
+      const total = Math.max(0, items.reduce((s,i,n) => s + found[n].price*i.qty, 0) - discount);
       // Reservar
       const orderId = 'ORO-'+Date.now().toString().slice(-4);
       items.forEach(item => {
@@ -84,8 +100,8 @@ const server = http.createServer(async (req, res) => {
       const order = {
         id: orderId,
         items: items.map(i => { const p=db.products.find(x=>x.id===i.id); return {...i, name:p.name, variant:p.variant, price:p.price}; }),
-        customer: body.customer || {},
-        total: body.total || 0,
+        customer: { name: clean(body.customer?.name), city: clean(body.customer?.city), ship: clean(body.customer?.ship) },
+        total,
         status: 'pendiente',
         createdAt: new Date().toISOString()
       };
@@ -98,14 +114,17 @@ const server = http.createServer(async (req, res) => {
     // ── LOGIN ──
 if(pathname==='/api/login' && req.method==='POST') {
   const body = await readBody(req);
-  if(body.pass===ADMIN_PASS) json(res,{ok:true,token:Buffer.from(ADMIN_PASS).toString('base64')});
-  else json(res,{ok:false,msg:'Contraseña incorrecta'},401);
+  if(body.pass===ADMIN_PASS){
+    const t = crypto.randomBytes(32).toString('hex');
+    sessions.set(t, Date.now()+SESSION_MS);
+    json(res,{ok:true,token:t});
+  } else json(res,{ok:false,msg:'Contraseña incorrecta'},401);
   return;
 }
 
 // AUTH check
 const token  = (req.headers['authorization']||'').replace('Bearer ','');
-const isAuth = token === Buffer.from(ADMIN_PASS).toString('base64');
+const isAuth = (sessions.get(token)||0) > Date.now();
 if(!isAuth){ json(res,{ok:false,msg:'No autorizado'},401); return; }
 
  
@@ -160,6 +179,7 @@ if(!isAuth){ json(res,{ok:false,msg:'No autorizado'},401); return; }
       const body=await readBody(req); const db=readDB();
       const o=db.orders.find(x=>x.id===omatch[1]);
       if(!o){ json(res,{ok:false,msg:'No encontrado'},404); return; }
+      if(o.status!=='pendiente' || !['pagado','cancelado'].includes(body.status)){ json(res,{ok:false,msg:'Cambio de estado no permitido'},400); return; }
       const prev=o.status; o.status=body.status;
       // Si se confirma pago: descontar stock definitivamente
       if(body.status==='pagado' && prev!=='pagado') {

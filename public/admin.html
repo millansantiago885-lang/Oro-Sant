@@ -239,7 +239,7 @@ let addImg=null, editImg=null, orderFilter='todos';
 async function api(path,method='GET',body=null){
   const opts={method,headers:{'Content-Type':'application/json','Authorization':'Bearer '+TOKEN}};
   if(body) opts.body=JSON.stringify(body);
-  const r=await fetch(path,opts); return r.json();
+  const r=await fetch(path,opts); if(r.status===401 && path!=='/api/login') logout(); return r.json();
 }
 async function doLogin(){
   const pass=document.getElementById('passIn').value; if(!pass){toast('Ingresa contraseña');return;}

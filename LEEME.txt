@@ -13,12 +13,13 @@ CÓMO INICIAR:
 PÁGINAS:
   • Web pública:  http://localhost:3000
   • Admin:        http://localhost:3000/admin
-  • Contraseña:   admin123
 
-CAMBIAR CONTRASEÑA:
-  Abre server.js y busca:
-    const ADMIN_PASS = 'admin123';
-  Cámbiala por la tuya.
+CONTRASEÑA DE ADMIN:
+  Defínela al iniciar (no la escribas en el código):
+    Mac/Linux:        ADMIN_PASS="tu-clave-larga" node server.js
+    Windows (CMD):    set ADMIN_PASS=tu-clave-larga && node server.js
+  En Railway o Render, agrégala como variable de entorno ADMIN_PASS.
+  Si no la defines, se muestra una temporal en la consola.
 
 BASE DE DATOS:
   Los productos se guardan en: data/db.json
